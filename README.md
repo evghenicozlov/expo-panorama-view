@@ -105,11 +105,15 @@ export function Panorama() {
 
 `reset(): Promise<void>` clears device and drag rotation, keeps the configured `yaw` and `pitch`, restores 1× zoom, emits `onCameraChange`, and takes the next fresh motion sample as its reference. It also works with motion disabled. It recenters the viewer rather than physically calibrating the sensors. The promise resolves after the reset is applied; the next sensor sample arrives asynchronously. Rebuild the native app after adding this method.
 
+## Large panoramas
+
+Both platforms download the full source file. A low-resolution preview stays visible while the viewer loads detailed tiles (up to 2048 pixels per side) in the background. Camera movement, zoom and viewport changes update the visible set. Tiles include a small overlap for filtering and a conservative visibility margin at the screen edges. The viewer releases off-screen detail textures. iOS retains the source CGImage, so peak CPU memory still depends on image size. Android decodes regions from the downloaded file.
+
 ## Android
 
 Uses OpenGL ES 2.0 without third-party renderer dependencies. The center of the image is the default view. The API, screen-relative gestures, events, and `reset()` match iOS. Motion uses the fused game rotation vector (gyroscope/accelerometer), with rotation vector as a fallback. If unavailable, `onLoadError` reports it and gestures remain usable.
 
-HTTP(S) and `file://` sources are supported. Prefer HTTPS; Android may block cleartext HTTP according to the host app’s network configuration. Downloads are limited to 32 MB and images are decoded to at most 4096 pixels on their longest side, then reduced further if required by the GPU. `onLoadEnd` reports original dimensions.
+HTTP(S) and `file://` sources are supported. Prefer HTTPS; Android may block cleartext HTTP according to the host app’s network configuration. Android streams up to 128 MiB into a temporary file and decodes regions separately. Images above 96 megapixels or 32768 pixels per side are downsampled (in powers of two on Android). `onLoadEnd` reports original dimensions.
 
 ```sh
 cd example

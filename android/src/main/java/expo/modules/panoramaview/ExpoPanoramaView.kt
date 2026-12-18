@@ -1,7 +1,7 @@
 package expo.modules.panoramaview
 
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.hardware.*
 import android.net.Uri
 import android.opengl.GLSurfaceView
@@ -23,8 +23,8 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onLoadEnd by EventDispatcher<Map<String, Any>>()
   private val onLoadError by EventDispatcher<Map<String, Any>>()
   private val onCameraChange by EventDispatcher<Map<String, Any>>()
-  private val renderer = PanoramaRenderer()
   private val surface = GLSurfaceView(context)
+  private val renderer = PanoramaRenderer(surface)
   private val sensors = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
   private val rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
   private var executor = Executors.newSingleThreadExecutor()
@@ -138,6 +138,7 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
     cancelLoad(); val id=generation
     onLoadStart(mapOf("uri" to uri))
     load=executor.submit {
+      var temp: java.io.File? = null
       var http: HttpURLConnection? = null
       try {
         val parsed=Uri.parse(uri)
@@ -154,28 +155,43 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
           }
           else -> error("Expected an http, https or file URI.")
         }
-        val bytes=stream.use {
-          val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192)
-          while(true) {
-            val count=it.read(buffer); if(count<0) break
-            if(Thread.currentThread().isInterrupted || id!=generation) return@submit
-            require(out.size()+count<=32*1024*1024) { "Panorama exceeds the 32 MB download limit." }
-            out.write(buffer,0,count)
-          }; out.toByteArray()
+        val file = stream.use { input ->
+          val target = java.io.File.createTempFile("panorama-", ".tmp", context.cacheDir)
+          temp = target
+          target.outputStream().use { output ->
+            val buffer = ByteArray(65536)
+            var size = 0L
+            while (true) {
+              if (Thread.currentThread().isInterrupted || id != generation) return@submit
+              val count = input.read(buffer)
+              if (count < 0) break
+              size += count
+              require(size <= 128L * 1024 * 1024) { "Panorama exceeds the 128 MiB download limit." }
+              output.write(buffer, 0, count)
+            }
+          }
+          target
         }
-        val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-        BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
-        require(bounds.outWidth>0 && bounds.outHeight>0) { "Unable to decode panorama image." }
-        var sample=1
-        while(maxOf(bounds.outWidth,bounds.outHeight)/sample>4096) sample*=2
-        val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply { inSampleSize=sample; inPreferredConfig=android.graphics.Bitmap.Config.ARGB_8888 }) ?: error("Unable to decode panorama image.")
-        if(id!=generation) { bitmap.recycle(); return@submit }
-        surface.queueEvent { if(id==generation) renderer.setImage(bitmap) else bitmap.recycle() }
+        @Suppress("DEPRECATION")
+        val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
+          ?: error("Unable to decode panorama image.")
+        val dimensions = mapOf("width" to decoder.width, "height" to decoder.height)
+        surface.queueEvent {
+          if (id != generation) decoder.recycle()
+          else renderer.setImage(decoder, { id == generation }) { failure ->
+            post {
+              if (id == generation) {
+                if (failure == null) onLoadEnd(dimensions)
+                else onLoadError(mapOf("message" to failure))
+              }
+            }
+          }
+        }
         surface.requestRender()
-        post { if(id==generation) onLoadEnd(mapOf("width" to bounds.outWidth,"height" to bounds.outHeight)) }
       } catch(error: Exception) {
         post { if(id==generation) onLoadError(mapOf("message" to (error.message ?: "Unable to load panorama."))) }
       } finally {
+        temp?.delete()
         http?.disconnect(); if(connection===http) connection=null
       }
     }

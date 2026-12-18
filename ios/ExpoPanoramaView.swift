@@ -14,7 +14,7 @@ class ExpoPanoramaView: ExpoView {
 
   private let sceneView = SCNView()
   private let cameraNode = SCNNode()
-  private let material = SCNMaterial()
+  private var panorama: PanoramaTiles?
   private var imageTask: URLSessionDataTask?
   private var loadID = UUID()
   private var currentURI: String?
@@ -55,20 +55,6 @@ class ExpoPanoramaView: ExpoView {
     sceneView.allowsCameraControl = false
     addSubview(sceneView)
 
-    let sphere = SCNSphere(radius: 10)
-    sphere.segmentCount = 96
-    material.lightingModel = .constant
-    material.isDoubleSided = true
-    // Flip horizontally so text and landmarks read correctly from inside.
-    material.diffuse.contentsTransform = SCNMatrix4MakeScale(-1, 1, 1)
-    material.diffuse.wrapS = .repeat
-    sphere.firstMaterial = material
-    let panoramaNode = SCNNode(geometry: sphere)
-    // SCNSphere places UV (0.5, 0.5) on +Z; the camera looks along -Z.
-    // Align the photo center with yaw = 0 without changing camera/gesture axes.
-    panoramaNode.eulerAngles.y = .pi
-    sceneView.scene?.rootNode.addChildNode(panoramaNode)
-
     cameraNode.camera = SCNCamera()
     cameraNode.camera?.projectionDirection = .vertical
     cameraNode.camera?.zNear = 0.01
@@ -89,6 +75,7 @@ class ExpoPanoramaView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     sceneView.frame = bounds
+    updateTiles()
   }
 
   override func didMoveToWindow() {
@@ -109,7 +96,8 @@ class ExpoPanoramaView: ExpoView {
     imageTask?.cancel()
     imageTask = nil
     loadID = UUID()
-    material.diffuse.contents = nil
+    panorama?.node.removeFromParentNode()
+    panorama = nil
     guard let uri, !uri.isEmpty else { return }
     onLoadStart(["uri": uri])
     guard let url = URL(string: uri),
@@ -122,7 +110,7 @@ class ExpoPanoramaView: ExpoView {
     // URLSession performs file/network loading and image decoding off the UI thread.
     if url.isFileURL {
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let image = UIImage(contentsOfFile: url.path)
+        let image = UIImage(contentsOfFile: url.path).flatMap(PanoramaTiles.init)
         DispatchQueue.main.async { [weak self] in
           self?.finishLoad(image, id: requestID, message: "Unable to read panorama image.")
         }
@@ -133,7 +121,7 @@ class ExpoPanoramaView: ExpoView {
     request.allHTTPHeaderFields = headers
     imageTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       let success = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-      let image = success ? data.flatMap { UIImage(data: $0) } : nil
+      let image = success ? data.flatMap { UIImage(data: $0) }.flatMap(PanoramaTiles.init) : nil
       let message = error?.localizedDescription ?? "Unable to load panorama image (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0))."
       DispatchQueue.main.async { [weak self] in
         self?.finishLoad(image, id: requestID, message: message)
@@ -142,15 +130,24 @@ class ExpoPanoramaView: ExpoView {
     imageTask?.resume()
   }
 
-  private func finishLoad(_ image: UIImage?, id: UUID, message: String) {
+  private func finishLoad(_ image: PanoramaTiles?, id: UUID, message: String) {
     guard id == loadID else { return }
     imageTask = nil
     guard let image else {
       onLoadError(["message": message])
       return
     }
-    material.diffuse.contents = image
-    onLoadEnd(["width": image.size.width * image.scale, "height": image.size.height * image.scale])
+    panorama = image
+    sceneView.scene?.rootNode.addChildNode(image.node)
+    image.onReady = { [weak self, weak image] in
+      guard let self, let image, self.loadID == id else { return }
+      self.onLoadEnd(["width": image.width, "height": image.height])
+    }
+    image.onError = { [weak self] in
+      guard let self, self.loadID == id else { return }
+      self.onLoadError(["message": "Unable to decode panorama tile."])
+    }
+    updateTiles()
   }
 
   func setYaw(_ value: Double) {
@@ -281,6 +278,14 @@ class ExpoPanoramaView: ExpoView {
     let vertical = simd_quatf(angle: Float(pitch * .pi / 180), axis: SIMD3<Float>(1, 0, 0))
     cameraNode.simdOrientation = simd_normalize(horizontal * vertical * gestureRotation * motionOffset)
     cameraNode.camera?.fieldOfView = 75 / zoom
+    updateTiles()
+  }
+
+  private func updateTiles() {
+    guard bounds.width > 0, bounds.height > 0 else { return }
+    let tangent = Float(tan(75 / zoom * .pi / 360))
+    panorama?.update(cameraNode.simdOrientation.inverse,
+                     tangent * Float(bounds.width / bounds.height), tangent)
   }
 
   private func emitCameraChange() {
@@ -314,5 +319,175 @@ class ExpoPanoramaView: ExpoView {
 
   @objc private func handleTap() {
     onTap([:])
+  }
+}
+
+private final class PanoramaTiles {
+  private struct Tile {
+    let core: CGRect
+    let region: CGRect
+    let points: [SIMD3<Float>]
+    let radius: Float
+
+    init(_ core: CGRect, _ region: CGRect, _ w: CGFloat, _ h: CGFloat) {
+      self.core = core
+      self.region = region
+      // A sphere around each cell center bounds the curved surface even at the poles.
+      let dx = core.width / w * 2 * .pi, dy = core.height / h * .pi
+      let nx = max(1, Int(ceil(dx * 16))), ny = max(1, Int(ceil(dy * 16)))
+      radius = Float(hypot(dx / CGFloat(nx), dy / CGFloat(ny)) * 0.5) + 0.00001
+      var centers = [SIMD3<Float>]()
+      for j in 0..<ny {
+        let lat = (0.5 - core.minY / h) * .pi - (CGFloat(j) + 0.5) * dy / CGFloat(ny)
+        for i in 0..<nx {
+          let lon = (core.minX / w - 0.5) * 2 * .pi + (CGFloat(i) + 0.5) * dx / CGFloat(nx)
+          centers.append(SIMD3(Float(cos(lat) * sin(lon)), Float(sin(lat)), Float(-cos(lat) * cos(lon))))
+        }
+      }
+      points = centers
+    }
+
+    func visible(_ inverse: simd_quatf, _ sx: Float, _ sy: Float) -> Bool {
+      let rx = radius * sqrt(1 + sx * sx), ry = radius * sqrt(1 + sy * sy)
+      return points.contains {
+        let p = inverse.act($0)
+        return p.z <= radius && abs(p.x) <= rx - p.z * sx && abs(p.y) <= ry - p.z * sy
+      }
+    }
+  }
+
+  private let source: CGImage
+  private var tiles = [Tile]()
+  private var visible = [Int]()
+  private var resident = [Int: SCNNode]()
+  private var busy = false
+  private var failed = false
+  var onReady: (() -> Void)?
+  var onError: (() -> Void)?
+  let node = SCNNode()
+  let width: Int
+  let height: Int
+
+  init?(_ image: UIImage) {
+    guard let original = image.cgImage else { return nil }
+    width = original.width
+    height = original.height
+    let longest = max(width, height)
+    let scale = min(1.0, 32768.0 / Double(longest),
+                    sqrt(96_000_000 / (Double(width) * Double(height))))
+    if scale < 1 || image.imageOrientation != .up {
+      let size = CGSize(width: max(1, floor(image.size.width * image.scale * scale)),
+                        height: max(1, floor(image.size.height * image.scale * scale)))
+      guard let resized = image.preparingThumbnail(of: size)?.cgImage else { return nil }
+      source = resized
+    } else {
+      source = original
+    }
+
+    let w = source.width, h = source.height
+    let full = CGRect(x: 0, y: 0, width: w, height: h)
+    let needsTiles = max(w,h) > 2048
+    let preview: UIImage
+    if needsTiles {
+      guard let small = image.preparingThumbnail(of: CGSize(width: 2048, height: 2048)) else { return nil }
+      preview = small
+    } else {
+      preview = UIImage(cgImage: source)
+    }
+    let background = makeNode(full, full, preview)
+    background.scale = SCNVector3(1.1, 1.1, 1.1)
+    node.addChildNode(background)
+    guard needsTiles else { return }
+    let columns = (w + 2045) / 2046, rows = (h + 2045) / 2046
+    for row in 0..<rows {
+      for column in 0..<columns {
+        let x = column * w / columns, y = row * h / rows
+        let core = CGRect(x: x, y: y, width: (column + 1) * w / columns - x,
+                          height: (row + 1) * h / rows - y)
+        let region = core.insetBy(dx: -1, dy: -1).intersection(full)
+        tiles.append(Tile(core, region, CGFloat(w), CGFloat(h)))
+      }
+    }
+  }
+
+  private func makeNode(_ core: CGRect, _ region: CGRect, _ image: UIImage) -> SCNNode {
+    let mesh = Self.patch(core, region, CGFloat(source.width), CGFloat(source.height))
+    let material = SCNMaterial()
+    material.lightingModel = .constant
+    material.isDoubleSided = true
+    material.diffuse.contents = image
+    material.diffuse.mipFilter = .none
+    mesh.firstMaterial = material
+    return SCNNode(geometry: mesh)
+  }
+
+  func update(_ inverse: simd_quatf, _ sx: Float, _ sy: Float) {
+    visible = tiles.indices.filter { tiles[$0].visible(inverse, sx, sy) }
+    for index in Array(resident.keys) where !visible.contains(index) {
+      resident.removeValue(forKey: index)?.removeFromParentNode()
+    }
+    loadNext()
+  }
+
+  private func loadNext() {
+    guard !busy, !failed else { return }
+    guard let index = visible.first(where: { resident[$0] == nil }) else {
+      let callback = onReady
+      onReady = nil
+      callback?()
+      return
+    }
+    busy = true
+    let tile = tiles[index]
+    DispatchQueue.global(qos: .userInitiated).async { [weak self, source] in
+      guard self != nil else { return }
+      let image = source.cropping(to: tile.region).flatMap { UIImage(cgImage: $0).preparingForDisplay() }
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.busy = false
+        if self.visible.contains(index) {
+          guard let image else {
+            self.failed = true
+            self.onError?()
+            return
+          }
+          let patch = self.makeNode(tile.core, tile.region, image)
+          self.resident[index] = patch
+          self.node.addChildNode(patch)
+        }
+        self.loadNext()
+      }
+    }
+  }
+
+  // Map the image center to -Z. Adjacent patches share boundary positions
+  // but sample one extra pixel on each internal edge for bilinear filtering.
+  private static func patch(_ core: CGRect, _ region: CGRect,
+                            _ w: CGFloat, _ h: CGFloat) -> SCNGeometry {
+    let nx = Int(ceil(128 * core.width / w))
+    let ny = Int(ceil(64 * core.height / h))
+    var vertices = [SCNVector3]()
+    var uv = [CGPoint]()
+    var indices = [Int32]()
+    for j in 0...ny {
+      let y = core.minY + core.height * CGFloat(j) / CGFloat(ny)
+      let latitude = (0.5 - y / h) * .pi
+      let radius = (y == 0 || y == h) ? 0 : 10 * cos(latitude)
+      for i in 0...nx {
+        let x = core.minX + core.width * CGFloat(i) / CGFloat(nx)
+        let longitude = ((x == w ? 0 : x) / w - 0.5) * 2 * .pi
+        vertices.append(SCNVector3(Float(radius * sin(longitude)), Float(10 * sin(latitude)),
+                                   Float(-radius * cos(longitude))))
+        uv.append(CGPoint(x: (x - region.minX) / region.width,
+                          y: (y - region.minY) / region.height))
+        if i < nx && j < ny {
+          let a = Int32(j * (nx + 1) + i), b = a + Int32(nx + 1)
+          indices += [a, b, a + 1, a + 1, b, b + 1]
+        }
+      }
+    }
+    return SCNGeometry(sources: [SCNGeometrySource(vertices: vertices),
+                                 SCNGeometrySource(textureCoordinates: uv)],
+                       elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
   }
 }

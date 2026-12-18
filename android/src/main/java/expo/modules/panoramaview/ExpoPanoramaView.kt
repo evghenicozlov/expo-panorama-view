@@ -220,6 +220,9 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
     if(!attached || !active || !motion) { stopSensors(); return }
     if(listening) return
     if(rotationSensor==null) { onLoadError(mapOf("message" to "Device motion is unavailable on this device.")); return }
+    // Some Android devices emit a transient orientation while sensor fusion starts.
+    // Wait for a settled pose before anchoring the panorama, including after reset.
+    lastSensorTimestamp = android.os.SystemClock.elapsedRealtimeNanos() + 500_000_000L
     listening=sensors.registerListener(this,rotationSensor,16667)
     if(!listening) onLoadError(mapOf("message" to "Unable to start device motion."))
   }

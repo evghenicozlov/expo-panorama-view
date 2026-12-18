@@ -32,6 +32,7 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   @Volatile private var connection: HttpURLConnection? = null
   @Volatile private var generation = 0
   private var source: String? = null
+  private var sourceHeaders: Map<String, String> = emptyMap()
   private var attached = false
   private var active = true
   private var listening = false
@@ -120,9 +121,11 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   override fun onHostResume() { active=true; surface.onResume(); updateSensors() }
   override fun onHostPause() { active=false; stopSensors(); surface.onPause() }
   override fun onHostDestroy() { active=false; stopSensors(); cancelLoad(); executor.shutdownNow(); surface.onPause() }
-  fun setSource(value: String?) {
-    if(source==value) return
-    source=value; cancelLoad()
+  fun setSource(value: String?, headers: Map<String, String>) {
+    if (source == value && sourceHeaders == headers) return
+    source = value
+    sourceHeaders = headers
+    cancelLoad()
     surface.queueEvent { renderer.setImage(null) }; surface.requestRender()
     if(!value.isNullOrEmpty() && attached) loadImage(value)
   }
@@ -131,6 +134,7 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
     connection?.disconnect(); connection=null
   }
   private fun loadImage(uri: String) {
+    val headers = sourceHeaders
     cancelLoad(); val id=generation
     onLoadStart(mapOf("uri" to uri))
     load=executor.submit {
@@ -143,6 +147,7 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
             http=URL(uri).openConnection() as HttpURLConnection
             if(id!=generation) return@submit
             connection=http
+            for ((name, value) in headers) http!!.setRequestProperty(name, value)
             http!!.connectTimeout=15000; http!!.readTimeout=15000
             require(http!!.responseCode in 200..299) { "HTTP ${http!!.responseCode}" }
             http!!.inputStream

@@ -11,8 +11,8 @@ public class ExpoPanoramaViewModule: Module {
         view.reset()
       }
 
-      Prop("source") { (view: ExpoPanoramaView, source: [String: String]?) in
-        view.setSource(source?["uri"])
+      Prop("source") { (view: ExpoPanoramaView, source: [String: Any]?) in
+        view.setSource(source?["uri"] as? String, headers: source?["headers"] as? [String: String] ?? [:])
       }
       Prop("yaw", 0.0) { (view: ExpoPanoramaView, value: Double) in
         view.setYaw(value)

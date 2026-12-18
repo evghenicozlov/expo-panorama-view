@@ -26,7 +26,16 @@ export function PanoramaScreen() {
 }
 ```
 
-`source` accepts `{ uri: string }` with an HTTPS, HTTP, or local `file://` URI. Prefer HTTPS; iOS transport security can block HTTP. Resolve bundled assets to a local URI before passing them. Changing or removing the source cancels the previous request and clears the previous image.
+`source` accepts `{ uri: string, headers?: Record<string, string> }` with an HTTPS, HTTP, or local `file://` URI. Prefer HTTPS; iOS transport security can block HTTP. Resolve bundled assets to a local URI before passing them. Changing or removing the source cancels the previous request and clears the previous image.
+
+On iOS and Android, changing the headers reloads the image even when the URI stays the same. Local files ignore request headers.
+
+```tsx
+<ExpoPanoramaView
+  source={{ uri, headers: { Authorization: `Bearer ${token}` } }}
+  style={{ flex: 1 }}
+/>
+```
 
 Drag to look around; pinch to zoom. Dragging rotates around the current camera’s screen axes, including when the phone is tilted or in landscape. Gesture rotation is stored separately from the base `yaw` and `pitch` props, so dragging can look past the base pitch limits. `yaw` and `pitch` are degrees. Pitch is limited to −89…89; zoom is limited to 1…4. Gestures update the camera internally and emit `onCameraChange` with `{ yaw, pitch, zoom }` under `nativeEvent`. Changing a camera prop updates that camera value. `enableGestures` defaults to `true`. `onTap` is also available.
 

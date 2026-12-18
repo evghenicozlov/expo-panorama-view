@@ -11,7 +11,11 @@ export type ExpoPanoramaViewRef = {
 
 export type ExpoPanoramaViewProps = {
   /** iOS/Android: equirectangular 360° image, ideally 2:1. Supports HTTP(S) and file URIs. */
-  source?: { uri: string };
+  source?: {
+    uri: string;
+    /** Request headers for HTTP(S) images. Ignored for local files. */
+    headers?: Record<string, string>;
+  };
   /** iOS/Android: horizontal rotation in degrees. Defaults to 0. */
   yaw?: number;
   /** iOS/Android: vertical rotation in degrees, clamped to -89…89. Defaults to 0. */

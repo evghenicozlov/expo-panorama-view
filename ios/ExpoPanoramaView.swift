@@ -18,6 +18,7 @@ class ExpoPanoramaView: ExpoView {
   private var imageTask: URLSessionDataTask?
   private var loadID = UUID()
   private var currentURI: String?
+  private var currentHeaders: [String: String] = [:]
   private let motionManager = CMMotionManager()
   private let motionQueue = OperationQueue()
   private var motionEnabled = false
@@ -101,9 +102,10 @@ class ExpoPanoramaView: ExpoView {
     imageTask?.cancel()
   }
 
-  func setSource(_ uri: String?) {
-    guard uri != currentURI else { return }
+  func setSource(_ uri: String?, headers: [String: String]) {
+    guard uri != currentURI || headers != currentHeaders else { return }
     currentURI = uri
+    currentHeaders = headers
     imageTask?.cancel()
     imageTask = nil
     loadID = UUID()
@@ -127,7 +129,9 @@ class ExpoPanoramaView: ExpoView {
       }
       return
     }
-    imageTask = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+    var request = URLRequest(url: url)
+    request.allHTTPHeaderFields = headers
+    imageTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       let success = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
       let image = success ? data.flatMap { UIImage(data: $0) } : nil
       let message = error?.localizedDescription ?? "Unable to load panorama image (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0))."

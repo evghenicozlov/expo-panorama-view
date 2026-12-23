@@ -4,6 +4,23 @@ export type OnTapEventPayload = Record<string, never>;
 export type PanoramaCamera = { yaw: number; pitch: number; zoom: number };
 type ViewEvent<T> = { nativeEvent: T };
 
+export type PanoramaLoadErrorCode =
+  | 'INVALID_URI'
+  | 'NETWORK_ERROR'
+  | 'TIMEOUT'
+  | 'HTTP_ERROR'
+  | 'FILE_ERROR'
+  | 'IMAGE_TOO_LARGE'
+  | 'DECODE_ERROR'
+  | 'UNKNOWN';
+
+export type PanoramaLoadError =
+  | { code: 'HTTP_ERROR'; message: string; statusCode: number }
+  | { code: Exclude<PanoramaLoadErrorCode, 'HTTP_ERROR'>; message: string; statusCode?: never };
+
+export type PanoramaErrorCode = 'MOTION_UNAVAILABLE' | 'MOTION_ERROR' | 'RENDER_ERROR';
+export type PanoramaError = { code: PanoramaErrorCode; message: string };
+
 export type ExpoPanoramaViewRef = {
   /** iOS/Android: re-anchor device motion and clear drag rotation. Keeps yaw and pitch and resets zoom to 1×. */
   /** Restart image loading with the current source. Observe onLoadEnd or onLoadError for completion. */
@@ -36,9 +53,9 @@ export type ExpoPanoramaViewProps = {
   /** Fired when the image loads successfully. Errors emit onLoadError instead. */
   onLoadEnd?: (event: ViewEvent<{ width: number; height: number }>) => void;
   /** Errors unrelated to image loading, including device motion failures. */
-  onError?: (event: ViewEvent<{ message: string }>) => void;
+  onError?: (event: ViewEvent<PanoramaError>) => void;
   /** Image request, decoding or tile loading failure. */
-  onLoadError?: (event: ViewEvent<{ message: string }>) => void;
+  onLoadError?: (event: ViewEvent<PanoramaLoadError>) => void;
   onCameraChange?: (event: ViewEvent<PanoramaCamera>) => void;
   style?: StyleProp<ViewStyle>;
 };

@@ -15,12 +15,15 @@ import kotlin.math.*
 import java.util.concurrent.Executors
 
 /** Render an equirectangular image directly from camera rays; no sphere mesh or seams. */
-internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceView.Renderer {
+internal class PanoramaRenderer(private val surface: GLSurfaceView, private val onRenderError: (String) -> Unit) : GLSurfaceView.Renderer {
+  class Failure(val code: String, message: String) {
+    val payload = mapOf("code" to code, "message" to message)
+  }
   @Volatile var rotation = PanoramaRotation()
   @Volatile var zoom = 1f
   private var image: BitmapRegionDecoder? = null
   private var current: () -> Boolean = { true }
-  private var completed: ((String?) -> Unit)? = null
+  private var completed: ((Failure?) -> Unit)? = null
   private class Tile(val core: Rect, val region: Rect, val sample: Int, w: Int, h: Int) {
     private fun normalized(r: Rect, w: Int, h: Int) = floatArrayOf(
       r.left.toFloat()/w, r.top.toFloat()/h, r.right.toFloat()/w, r.bottom.toFloat()/h)
@@ -38,7 +41,7 @@ internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceV
   private var preview: Tile? = null
   private var pending: Tile? = null
   private var decoded: Bitmap? = null
-  private var failure: String? = null
+  private var failure: Failure? = null
   private var dirty = true
   private var loaded = false
   private companion object {
@@ -57,7 +60,7 @@ internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceV
     put(floatArrayOf(-1f,-1f,1f,-1f,-1f,1f,1f,1f)); position(0)
   }
   fun setImage(decoder: BitmapRegionDecoder?, valid: () -> Boolean = { true },
-               callback: ((String?) -> Unit)? = null) {
+               callback: ((Failure?) -> Unit)? = null) {
     image?.let { old -> worker.execute { old.recycle() } }
     image = decoder
     current = valid
@@ -108,7 +111,7 @@ internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceV
         if (tile !== pending || !valid()) result.getOrNull()?.recycle()
         else {
           decoded = result.getOrNull()
-          if (decoded == null) failure = result.exceptionOrNull()?.message ?: "Tile decoding failed."
+          if (decoded == null) failure = Failure("DECODE_ERROR", result.exceptionOrNull()?.message ?: "Tile decoding failed.")
           surface.requestRender()
         }
       }
@@ -128,6 +131,15 @@ internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceV
     check(glGetError() == GL_NO_ERROR) { "Unable to upload panorama tile." }
   }
   override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+    try {
+      initializeProgram()
+    } catch (error: IllegalStateException) {
+      program = 0
+      onRenderError(error.message ?: "Unable to initialize OpenGL.")
+    }
+  }
+
+  private fun initializeProgram() {
     fun shader(type: Int, source: String): Int {
       val id = glCreateShader(type)
       glShaderSource(id, source); glCompileShader(id)
@@ -174,6 +186,7 @@ internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceV
     glViewport(0,0,width,height); aspect=width.toFloat()/height.coerceAtLeast(1)
   }
   override fun onDrawFrame(gl: GL10?) {
+    if (program == 0) return
     glUseProgram(program); glActiveTexture(GL_TEXTURE0)
     glClear(GL_COLOR_BUFFER_BIT)
     if (dirty) {
@@ -199,7 +212,7 @@ internal class PanoramaRenderer(private val surface: GLSurfaceView) : GLSurfaceV
         if (tile != null && (tile === base || tile in visible)) upload(tile,bitmap)
       } catch (error: Exception) {
         tile?.release()
-        failure = error.message ?: "Tile upload failed."
+        failure = Failure("RENDER_ERROR", error.message ?: "Tile upload failed.")
       } finally {
         bitmap.recycle()
         decoded = null

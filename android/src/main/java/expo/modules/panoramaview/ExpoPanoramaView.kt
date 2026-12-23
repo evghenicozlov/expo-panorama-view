@@ -25,7 +25,9 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onError by EventDispatcher<Map<String, Any>>()
   private val onCameraChange by EventDispatcher<Map<String, Any>>()
   private val surface = GLSurfaceView(context)
-  private val renderer = PanoramaRenderer(surface)
+  private val renderer = PanoramaRenderer(surface) { message ->
+    post { onError(mapOf("code" to "RENDER_ERROR", "message" to message)) }
+  }
   private val sensors = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
   private val rotationSensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) ?: sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
   private var executor = Executors.newSingleThreadExecutor()
@@ -141,6 +143,8 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
     generation++; load?.cancel(true); load=null
     connection?.disconnect(); connection=null
   }
+  private class LoadFailure(val code: String, message: String, val status: Int? = null) : Exception(message)
+
   private fun loadImage(uri: String, bypassCache: Boolean = false) {
     val headers = sourceHeaders
     cancelLoad(); val id=generation
@@ -148,23 +152,34 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
     load=executor.submit {
       var temp: java.io.File? = null
       var http: HttpURLConnection? = null
+      var ioCode = "NETWORK_ERROR"
       try {
         val parsed=Uri.parse(uri)
         val stream=when(parsed.scheme?.lowercase()) {
-          "file" -> java.io.File(requireNotNull(parsed.path)).inputStream()
+          "file" -> {
+            val path = parsed.path
+            if (path.isNullOrEmpty()) throw LoadFailure("INVALID_URI", "Missing file path.")
+            ioCode = "FILE_ERROR"
+            java.io.File(path).inputStream()
+          }
           "http", "https" -> {
+            if (parsed.host.isNullOrEmpty()) throw LoadFailure("INVALID_URI", "Missing host.")
             http=URL(uri).openConnection() as HttpURLConnection
             if(id!=generation) return@submit
             connection=http
             if (bypassCache) http!!.useCaches = false
             for ((name, value) in headers) http!!.setRequestProperty(name, value)
             http!!.connectTimeout=15000; http!!.readTimeout=15000
-            require(http!!.responseCode in 200..299) { "HTTP ${http!!.responseCode}" }
+            val status = http!!.responseCode
+            if (status < 0) throw java.io.IOException("Invalid HTTP response.")
+            if (status !in 200..299) throw LoadFailure("HTTP_ERROR", "HTTP $status", status)
             http!!.inputStream
           }
-          else -> error("Expected an http, https or file URI.")
+          else -> throw LoadFailure("INVALID_URI", "Expected an http, https or file URI.")
         }
         val file = stream.use { input ->
+          val sourceCode = ioCode
+          ioCode = "FILE_ERROR"
           val target = java.io.File.createTempFile("panorama-", ".tmp", context.cacheDir)
           temp = target
           target.outputStream().use { output ->
@@ -172,18 +187,21 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
             var size = 0L
             while (true) {
               if (Thread.currentThread().isInterrupted || id != generation) return@submit
+              ioCode = sourceCode
               val count = input.read(buffer)
+              ioCode = "FILE_ERROR"
               if (count < 0) break
               size += count
-              require(size <= 128L * 1024 * 1024) { "Panorama exceeds the 128 MiB download limit." }
+              if (size > 128L * 1024 * 1024) throw LoadFailure("IMAGE_TOO_LARGE", "Panorama exceeds the 128 MiB download limit.")
               output.write(buffer, 0, count)
             }
           }
           target
         }
+        ioCode = "DECODE_ERROR"
         @Suppress("DEPRECATION")
         val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
-          ?: error("Unable to decode panorama image.")
+          ?: throw LoadFailure("DECODE_ERROR", "Unable to decode panorama image.")
         val dimensions = mapOf("width" to decoder.width, "height" to decoder.height)
         surface.queueEvent {
           if (id != generation) decoder.recycle()
@@ -191,14 +209,24 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
             post {
               if (id == generation) {
                 if (failure == null) onLoadEnd(dimensions)
-                else onLoadError(mapOf("message" to failure))
+                else if (failure.code == "RENDER_ERROR") onError(failure.payload)
+                else onLoadError(failure.payload)
               }
             }
           }
         }
         surface.requestRender()
       } catch(error: Exception) {
-        post { if(id==generation) onLoadError(mapOf("message" to (error.message ?: "Unable to load panorama."))) }
+        val code = when (error) {
+          is LoadFailure -> error.code
+          is java.net.MalformedURLException -> "INVALID_URI"
+          is java.net.SocketTimeoutException -> "TIMEOUT"
+          is java.io.IOException, is SecurityException -> ioCode
+          else -> "UNKNOWN"
+        }
+        val payload = mutableMapOf<String, Any>("code" to code, "message" to (error.message ?: "Unable to load panorama."))
+        (error as? LoadFailure)?.status?.let { payload["statusCode"] = it }
+        post { if (id == generation) onLoadError(payload) }
       } finally {
         temp?.delete()
         http?.disconnect(); if(connection===http) connection=null
@@ -228,12 +256,12 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   private fun updateSensors() {
     if(!attached || !active || !motion) { stopSensors(); return }
     if(listening) return
-    if(rotationSensor==null) { onError(mapOf("message" to "Device motion is unavailable on this device.")); return }
+    if(rotationSensor==null) { onError(mapOf("code" to "MOTION_UNAVAILABLE", "message" to "Device motion is unavailable on this device.")); return }
     // Some Android devices emit a transient orientation while sensor fusion starts.
     // Wait for a settled pose before anchoring the panorama, including after reset.
     lastSensorTimestamp = android.os.SystemClock.elapsedRealtimeNanos() + 500_000_000L
     listening=sensors.registerListener(this,rotationSensor,16667)
-    if(!listening) onError(mapOf("message" to "Unable to start device motion."))
+    if(!listening) onError(mapOf("code" to "MOTION_ERROR", "message" to "Unable to start device motion."))
   }
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
   override fun onSensorChanged(event: SensorEvent) {

@@ -111,17 +111,24 @@ class ExpoPanoramaView: ExpoView {
     onLoadStart(["uri": uri])
     guard let url = URL(string: uri),
           let scheme = url.scheme?.lowercased(),
-          ["http", "https", "file"].contains(scheme) else {
-      onLoadError(["message": "Expected an http, https or file URI."])
+          ["http", "https", "file"].contains(scheme),
+          url.isFileURL ? !url.path.isEmpty : !(url.host ?? "").isEmpty else {
+      onLoadError(["code": "INVALID_URI", "message": "Expected an http, https or file URI."])
       return
     }
     let requestID = loadID
-    // URLSession performs file/network loading and image decoding off the UI thread.
     if url.isFileURL {
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        let image = UIImage(contentsOfFile: url.path).flatMap(PanoramaTiles.init)
-        DispatchQueue.main.async { [weak self] in
-          self?.finishLoad(image, id: requestID, message: "Unable to read panorama image.")
+        do {
+          let data = try Data(contentsOf: url, options: .mappedIfSafe)
+          let image = UIImage(data: data).flatMap(PanoramaTiles.init)
+          DispatchQueue.main.async { [weak self] in
+            self?.finishLoad(image, id: requestID)
+          }
+        } catch {
+          DispatchQueue.main.async { [weak self] in
+            self?.finishLoad(nil, id: requestID, code: "FILE_ERROR", message: error.localizedDescription)
+          }
         }
       }
       return
@@ -130,21 +137,38 @@ class ExpoPanoramaView: ExpoView {
     if bypassCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
     request.allHTTPHeaderFields = currentHeaders
     imageTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-      let success = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
-      let image = success ? data.flatMap { UIImage(data: $0) }.flatMap(PanoramaTiles.init) : nil
-      let message = error?.localizedDescription ?? "Unable to load panorama image (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0))."
+      let status = (response as? HTTPURLResponse)?.statusCode
+      let image = error == nil && status.map({ (200..<300).contains($0) }) == true
+        ? data.flatMap { UIImage(data: $0) }.flatMap(PanoramaTiles.init) : nil
       DispatchQueue.main.async { [weak self] in
-        self?.finishLoad(image, id: requestID, message: message)
+        if let error {
+          let code: String
+          switch (error as? URLError)?.code {
+          case .timedOut: code = "TIMEOUT"
+          case .badURL, .unsupportedURL: code = "INVALID_URI"
+          default: code = "NETWORK_ERROR"
+          }
+          self?.finishLoad(nil, id: requestID, code: code, message: error.localizedDescription)
+        } else if let status, !(200..<300).contains(status) {
+          self?.finishLoad(nil, id: requestID, code: "HTTP_ERROR", message: "HTTP \(status)", status: status)
+        } else if status == nil {
+          self?.finishLoad(nil, id: requestID, code: "UNKNOWN", message: "Missing HTTP response.")
+        } else {
+          self?.finishLoad(image, id: requestID)
+        }
       }
     }
     imageTask?.resume()
   }
 
-  private func finishLoad(_ image: PanoramaTiles?, id: UUID, message: String) {
+  private func finishLoad(_ image: PanoramaTiles?, id: UUID, code: String = "DECODE_ERROR",
+                          message: String = "Unable to decode panorama image.", status: Int? = nil) {
     guard id == loadID else { return }
     imageTask = nil
     guard let image else {
-      onLoadError(["message": message])
+      var payload: [String: Any] = ["code": code, "message": message]
+      if let status { payload["statusCode"] = status }
+      onLoadError(payload)
       return
     }
     panorama = image
@@ -155,7 +179,7 @@ class ExpoPanoramaView: ExpoView {
     }
     image.onError = { [weak self] in
       guard let self, self.loadID == id else { return }
-      self.onLoadError(["message": "Unable to decode panorama tile."])
+      self.onLoadError(["code": "DECODE_ERROR", "message": "Unable to decode panorama tile."])
     }
     updateTiles()
   }
@@ -220,7 +244,7 @@ class ExpoPanoramaView: ExpoView {
     guard !motionManager.isDeviceMotionActive else { return }
     guard motionManager.isDeviceMotionAvailable,
           CMMotionManager.availableAttitudeReferenceFrames().contains(.xArbitraryZVertical) else {
-      onError(["message": "Device motion is unavailable on this device."])
+      onError(["code": "MOTION_UNAVAILABLE", "message": "Device motion is unavailable on this device."])
       return
     }
     motionReference = nil
@@ -233,7 +257,7 @@ class ExpoPanoramaView: ExpoView {
         if let error {
           self.motionManager.stopDeviceMotionUpdates()
           self.motionSession = UUID()
-          self.onError(["message": error.localizedDescription])
+          self.onError(["code": "MOTION_ERROR", "message": error.localizedDescription])
           return
         }
         guard let motion else { return }

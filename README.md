@@ -127,14 +127,40 @@ Test motion on a physical device. The example’s Reset position button works on
 
 ## Loading events
 
-`onLoadStart` fires before loading each non-empty source on iOS and Android, including local files. Its payload is `{ nativeEvent: { uri: string } }`. Clearing the source does not trigger it. Use `onLoadEnd` and `onLoadError` to finish a loading indicator:
+`onLoadStart` fires before loading each non-empty source on iOS and Android, including local files. Its payload is `{ nativeEvent: { uri: string } }`. Clearing the source does not trigger it. Finish the loading indicator on success, load failure or a rendering failure. Motion errors do not interrupt image loading.
 
 ```tsx
 <ExpoPanoramaView
   source={{ uri }}
   onLoadStart={() => setLoading(true)}
   onLoadEnd={() => setLoading(false)}
-  onLoadError={() => setLoading(false)}
+  onLoadError={({ nativeEvent: error }) => {
+    setLoading(false);
+    if (error.code === 'HTTP_ERROR') console.warn(error.statusCode);
+    console.warn(error.code, error.message);
+  }}
+  onError={({ nativeEvent: error }) => {
+    if (error.code === 'RENDER_ERROR') setLoading(false);
+    console.warn(error.code, error.message);
+  }}
   style={{ flex: 1 }}
 />
 ```
+
+## Error codes
+
+Both callbacks include a stable `code` and a diagnostic `message` in `nativeEvent`. Only `HTTP_ERROR` includes a numeric `statusCode`. The package exports `PanoramaLoadError` and `PanoramaError` for the payloads, and `PanoramaLoadErrorCode` and `PanoramaErrorCode` for their code unions.
+
+| Callback | Code | Meaning |
+| --- | --- | --- |
+| `onLoadError` | `INVALID_URI` | Malformed URI or unsupported scheme |
+| `onLoadError` | `NETWORK_ERROR` | Network request failed |
+| `onLoadError` | `TIMEOUT` | Network request timed out |
+| `onLoadError` | `HTTP_ERROR` | HTTP response outside 200–299 |
+| `onLoadError` | `FILE_ERROR` | Local file or temporary storage error |
+| `onLoadError` | `IMAGE_TOO_LARGE` | Android's 128 MiB input limit exceeded |
+| `onLoadError` | `DECODE_ERROR` | Image or tile decoding failed |
+| `onLoadError` | `UNKNOWN` | Other load failure |
+| `onError` | `MOTION_UNAVAILABLE` | Device motion unavailable |
+| `onError` | `MOTION_ERROR` | Motion startup or tracking failed |
+| `onError` | `RENDER_ERROR` | Android OpenGL initialization or texture upload failed |

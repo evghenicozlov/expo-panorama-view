@@ -19,6 +19,7 @@ export function PanoramaScreen() {
       enableGestures
       enableMotion
       onLoadEnd={({ nativeEvent }) => console.log(nativeEvent.width, nativeEvent.height)}
+      onError={({ nativeEvent }) => console.warn(nativeEvent.message)}
       onLoadError={({ nativeEvent }) => console.warn(nativeEvent.message)}
       style={{ flex: 1 }}
     />
@@ -27,6 +28,8 @@ export function PanoramaScreen() {
 ```
 
 `source` accepts `{ uri: string, headers?: Record<string, string> }` with an HTTPS, HTTP, or local `file://` URI. Prefer HTTPS; iOS transport security can block HTTP. Resolve bundled assets to a local URI before passing them. Changing or removing the source cancels the previous request and clears the previous image.
+
+Call `ref.current?.reload()` on iOS or Android to cancel any pending load and read the current URI again with the same headers, bypassing the local HTTP cache. Camera orientation and zoom stay unchanged. With no source this does nothing. The promise resolves when the command runs. Use `onLoadEnd` or `onLoadError` for the result.
 
 On iOS and Android, changing the headers reloads the image even when the URI stays the same. Local files ignore request headers.
 
@@ -47,7 +50,7 @@ With motion enabled, `useInitialTilt` defaults to `false`. Starting motion or ca
 
 Set `enableMotion` to follow the phone using CoreMotion (gyroscope and accelerometer). It defaults to `false`. The first sensor sample anchors the current view, so enabling motion does not jump to an absolute heading. Portrait and landscape screen axes are supported. Drag and pinch remain available; `enableGestures={false}` disables them independently.
 
-Motion stops when the view leaves its window or the app becomes inactive, and resumes with a new anchor. Turning motion off freezes the current orientation. `onCameraChange` reports the rendered camera angles (Euler degrees, which can wrap at ±180°). Sensor errors and unavailable hardware are reported through `onLoadError`; gestures still work. Test on a physical iPhone — the simulator does not provide device motion.
+Motion stops when the view leaves its window or the app becomes inactive, and resumes with a new anchor. Turning motion off freezes the current orientation. `onCameraChange` reports the rendered camera angles (Euler degrees, which can wrap at ±180°). Sensor errors and unavailable hardware are reported through `onError`; gestures still work. Test on a physical iPhone — the simulator does not provide device motion.
 
 ## Development
 
@@ -111,7 +114,7 @@ Both platforms download the full source file. A low-resolution preview stays vis
 
 ## Android
 
-Uses OpenGL ES 2.0 without third-party renderer dependencies. The center of the image is the default view. The API, screen-relative gestures, events, and `reset()` match iOS. Motion uses the fused game rotation vector (gyroscope/accelerometer), with rotation vector as a fallback. If unavailable, `onLoadError` reports it and gestures remain usable.
+Uses OpenGL ES 2.0 without third-party renderer dependencies. The center of the image is the default view. The API, screen-relative gestures, events, and `reset()` match iOS. Motion uses the fused game rotation vector (gyroscope/accelerometer), with rotation vector as a fallback. If unavailable, `onError` reports it and gestures remain usable.
 
 HTTP(S) and `file://` sources are supported. Prefer HTTPS; Android may block cleartext HTTP according to the host app’s network configuration. Android streams up to 128 MiB into a temporary file and decodes regions separately. Images above 96 megapixels or 32768 pixels per side are downsampled (in powers of two on Android). `onLoadEnd` reports original dimensions.
 

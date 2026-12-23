@@ -5,6 +5,9 @@ import { ExpoPanoramaViewProps, ExpoPanoramaViewRef } from './ExpoPanoramaView.t
 const ExpoPanoramaView = React.forwardRef<ExpoPanoramaViewRef, ExpoPanoramaViewProps>(
   function ExpoPanoramaView(props, ref) {
     React.useImperativeHandle(ref, () => ({
+      async reload() {
+        throw new Error('reload is only available on iOS and Android.');
+      },
       async reset() {
         throw new Error('reset is only available on iOS and Android.');
       },

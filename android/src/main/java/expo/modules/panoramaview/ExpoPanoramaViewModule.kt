@@ -13,7 +13,7 @@ class ExpoPanoramaViewModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ExpoPanoramaView")
     View(ExpoPanoramaView::class) {
-      Events("onTap", "onLoadStart", "onLoadEnd", "onLoadError", "onCameraChange")
+      Events("onTap", "onLoadStart", "onLoadEnd", "onLoadError", "onError", "onCameraChange")
       Prop("source") { view: ExpoPanoramaView, value: PanoramaSource? ->
         view.setSource(value?.uri, value?.headers.orEmpty())
        }
@@ -23,6 +23,7 @@ class ExpoPanoramaViewModule : Module() {
       Prop("enableGestures") { view: ExpoPanoramaView, value: Boolean? -> view.setEnableGestures(value ?: true) }
       Prop("useInitialTilt") { view: ExpoPanoramaView, value: Boolean? -> view.useInitialTilt = value ?: false }
       Prop("enableMotion") { view: ExpoPanoramaView, value: Boolean? -> view.setEnableMotion(value ?: false) }
+      AsyncFunction("reload") { view: ExpoPanoramaView -> view.reload() }
       AsyncFunction("reset") { view: ExpoPanoramaView -> view.reset() }
     }
   }

@@ -10,6 +10,7 @@ class ExpoPanoramaView: ExpoView {
   let onLoadStart = EventDispatcher()
   let onLoadEnd = EventDispatcher()
   let onLoadError = EventDispatcher()
+  let onError = EventDispatcher()
   let onCameraChange = EventDispatcher()
 
   private let sceneView = SCNView()
@@ -93,12 +94,20 @@ class ExpoPanoramaView: ExpoView {
     guard uri != currentURI || headers != currentHeaders else { return }
     currentURI = uri
     currentHeaders = headers
+    loadImage(bypassCache: false)
+  }
+
+  func reload() {
+    loadImage(bypassCache: true)
+  }
+
+  private func loadImage(bypassCache: Bool) {
     imageTask?.cancel()
     imageTask = nil
     loadID = UUID()
     panorama?.node.removeFromParentNode()
     panorama = nil
-    guard let uri, !uri.isEmpty else { return }
+    guard let uri = currentURI, !uri.isEmpty else { return }
     onLoadStart(["uri": uri])
     guard let url = URL(string: uri),
           let scheme = url.scheme?.lowercased(),
@@ -118,7 +127,8 @@ class ExpoPanoramaView: ExpoView {
       return
     }
     var request = URLRequest(url: url)
-    request.allHTTPHeaderFields = headers
+    if bypassCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
+    request.allHTTPHeaderFields = currentHeaders
     imageTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
       let success = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
       let image = success ? data.flatMap { UIImage(data: $0) }.flatMap(PanoramaTiles.init) : nil
@@ -210,7 +220,7 @@ class ExpoPanoramaView: ExpoView {
     guard !motionManager.isDeviceMotionActive else { return }
     guard motionManager.isDeviceMotionAvailable,
           CMMotionManager.availableAttitudeReferenceFrames().contains(.xArbitraryZVertical) else {
-      onLoadError(["message": "Device motion is unavailable on this device."])
+      onError(["message": "Device motion is unavailable on this device."])
       return
     }
     motionReference = nil
@@ -223,7 +233,7 @@ class ExpoPanoramaView: ExpoView {
         if let error {
           self.motionManager.stopDeviceMotionUpdates()
           self.motionSession = UUID()
-          self.onLoadError(["message": error.localizedDescription])
+          self.onError(["message": error.localizedDescription])
           return
         }
         guard let motion else { return }

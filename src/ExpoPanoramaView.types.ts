@@ -6,6 +6,8 @@ type ViewEvent<T> = { nativeEvent: T };
 
 export type ExpoPanoramaViewRef = {
   /** iOS/Android: re-anchor device motion and clear drag rotation. Keeps yaw and pitch and resets zoom to 1×. */
+  /** Restart image loading with the current source. Observe onLoadEnd or onLoadError for completion. */
+  reload(): Promise<void>;
   reset(): Promise<void>;
 };
 
@@ -33,6 +35,9 @@ export type ExpoPanoramaViewProps = {
   onLoadStart?: (event: ViewEvent<{ uri: string }>) => void;
   /** Fired when the image loads successfully. Errors emit onLoadError instead. */
   onLoadEnd?: (event: ViewEvent<{ width: number; height: number }>) => void;
+  /** Errors unrelated to image loading, including device motion failures. */
+  onError?: (event: ViewEvent<{ message: string }>) => void;
+  /** Image request, decoding or tile loading failure. */
   onLoadError?: (event: ViewEvent<{ message: string }>) => void;
   onCameraChange?: (event: ViewEvent<PanoramaCamera>) => void;
   style?: StyleProp<ViewStyle>;

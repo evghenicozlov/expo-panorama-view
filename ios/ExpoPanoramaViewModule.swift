@@ -5,7 +5,11 @@ public class ExpoPanoramaViewModule: Module {
     Name("ExpoPanoramaView")
 
     View(ExpoPanoramaView.self) {
-      Events("onTap", "onLoadStart", "onLoadEnd", "onLoadError", "onCameraChange")
+      Events("onTap", "onLoadStart", "onLoadEnd", "onLoadError", "onError", "onCameraChange")
+
+      AsyncFunction("reload") { (view: ExpoPanoramaView) in
+        view.reload()
+      }
 
       AsyncFunction("reset") { (view: ExpoPanoramaView) in
         view.reset()

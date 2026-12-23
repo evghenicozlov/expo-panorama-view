@@ -22,6 +22,7 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onLoadStart by EventDispatcher<Map<String, Any>>()
   private val onLoadEnd by EventDispatcher<Map<String, Any>>()
   private val onLoadError by EventDispatcher<Map<String, Any>>()
+  private val onError by EventDispatcher<Map<String, Any>>()
   private val onCameraChange by EventDispatcher<Map<String, Any>>()
   private val surface = GLSurfaceView(context)
   private val renderer = PanoramaRenderer(surface)
@@ -129,11 +130,18 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
     surface.queueEvent { renderer.setImage(null) }; surface.requestRender()
     if(!value.isNullOrEmpty() && attached) loadImage(value)
   }
+  fun reload() {
+    val uri = source
+    if (uri.isNullOrEmpty() || !attached || executor.isShutdown) return
+    surface.queueEvent { renderer.setImage(null) }
+    surface.requestRender()
+    loadImage(uri, bypassCache = true)
+  }
   private fun cancelLoad() {
     generation++; load?.cancel(true); load=null
     connection?.disconnect(); connection=null
   }
-  private fun loadImage(uri: String) {
+  private fun loadImage(uri: String, bypassCache: Boolean = false) {
     val headers = sourceHeaders
     cancelLoad(); val id=generation
     onLoadStart(mapOf("uri" to uri))
@@ -148,6 +156,7 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
             http=URL(uri).openConnection() as HttpURLConnection
             if(id!=generation) return@submit
             connection=http
+            if (bypassCache) http!!.useCaches = false
             for ((name, value) in headers) http!!.setRequestProperty(name, value)
             http!!.connectTimeout=15000; http!!.readTimeout=15000
             require(http!!.responseCode in 200..299) { "HTTP ${http!!.responseCode}" }
@@ -219,12 +228,12 @@ class ExpoPanoramaView(context: Context, appContext: AppContext) : ExpoView(cont
   private fun updateSensors() {
     if(!attached || !active || !motion) { stopSensors(); return }
     if(listening) return
-    if(rotationSensor==null) { onLoadError(mapOf("message" to "Device motion is unavailable on this device.")); return }
+    if(rotationSensor==null) { onError(mapOf("message" to "Device motion is unavailable on this device.")); return }
     // Some Android devices emit a transient orientation while sensor fusion starts.
     // Wait for a settled pose before anchoring the panorama, including after reset.
     lastSensorTimestamp = android.os.SystemClock.elapsedRealtimeNanos() + 500_000_000L
     listening=sensors.registerListener(this,rotationSensor,16667)
-    if(!listening) onLoadError(mapOf("message" to "Unable to start device motion."))
+    if(!listening) onError(mapOf("message" to "Unable to start device motion."))
   }
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
   override fun onSensorChanged(event: SensorEvent) {
